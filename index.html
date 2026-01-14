@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Escape Velocity Physics Simulator</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        :root { --blue-bright: #4cc9f0; --blue-deep: #4361ee; --bg: #0b0d17; --panel: #161b22; }
+        body { margin: 0; padding: 20px; font-family: 'Inter', -apple-system, sans-serif; background: var(--bg); color: #e0e0e0; }
+        h1 { text-align: center; color: var(--blue-bright); margin-bottom: 25px; font-weight: 300; }
+        
+        .main-layout { display: grid; grid-template-columns: 340px 1fr 350px; gap: 20px; max-width: 1500px; margin: 0 auto; }
+        .panel { background: var(--panel); padding: 20px; border-radius: 12px; border: 1px solid #30363d; box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
+        
+        .control-group { margin-bottom: 20px; }
+        label { display: block; font-size: 0.85rem; color: #a3b1bc; margin-bottom: 10px; }
+        input[type="range"] { width: 100%; accent-color: var(--blue-bright); cursor: pointer; }
+        
+        .stats-box { background: #0d1117; padding: 18px; border-radius: 8px; border-left: 4px solid var(--blue-bright); margin-top: 20px; }
+        .stats-box p { margin: 10px 0; font-family: 'Monaco', monospace; font-size: 0.9rem; }
+        .currency { color: #2ecc71; font-weight: bold; font-size: 1.1rem; }
+
+        canvas#simCanvas { background: #000; border-radius: 8px; width: 100%; height: 500px; cursor: crosshair; }
+        .graph-container { height: 230px; margin-bottom: 15px; }
+
+        button { width: 100%; padding: 14px; border: none; border-radius: 6px; font-weight: 600; cursor: pointer; transition: 0.2s; margin-bottom: 10px; text-transform: uppercase; }
+        #launchBtn { background: var(--blue-bright); color: #000; }
+        #launchBtn:hover { background: var(--blue-deep); color: #fff; }
+        #resetBtn { background: #30363d; color: white; }
+        #resetBtn:hover { background: #484f58; }
+    </style>
+</head>
+<body>
+
+    <h1>Escape Velocity Simulator</h1>
+
+    <div class="main-layout">
+        <div class="panel">
+            <div class="control-group">
+                <label>Planet Mass ($M$): <b id="mVal">5.97</b> × $10^{24}$ kg</label>
+                <input type="range" id="mass" min="0.1" max="25" step="0.1" value="5.97">
+                <span style="font-size: 0.7rem; color: #666;">(Earth ≈ 5.97)</span>
+            </div>
+            <div class="control-group">
+                <label>Planet Radius ($R$): <b id="rVal">6371</b> km</label>
+                <input type="range" id="radius" min="1000" max="15000" step="100" value="6371">
+                <span style="font-size: 0.7rem; color: #666;">(Earth ≈ 6371)</span>
+            </div>
+            <div class="control-group">
+                <label>Launch Velocity ($v_0$): <b id="vVal">11.2</b> km/s</label>
+                <input type="range" id="velocity" min="1" max="40" step="0.1" value="11.2">
+            </div>
+
+            <div class="stats-box">
+                <p>Escape Vel ($v_e$): <span id="evDisplay" style="color:var(--blue-bright)">0.0</span> km/s</p>
+                <p>Fuel Required: <span id="fuelDisplay">0</span> kg</p>
+                <p>Launch Cost: <span id="costDisplay" class="currency">₹0</span></p>
+            </div>
+            <br>
+            <button id="launchBtn">Launch Projectile</button>
+            <button id="resetBtn">Reset View</button>
+        </div>
+
+        <div class="panel" style="padding:10px;">
+            <canvas id="simCanvas"></canvas>
+            <p style="text-align:center; font-size:0.8rem; color:#555;">Scale: 100 pixels ≈ 5,000 km</p>
+        </div>
+
+        <div class="panel">
+            <h3 style="margin-top:0; font-size:1rem; font-weight:400;">Live Telemetry</h3>
+            <div class="graph-container">
+                <canvas id="velGraph"></canvas>
+            </div>
+            <div class="graph-container">
+                <canvas id="altGraph"></canvas>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('simCanvas');
+        const ctx = canvas.getContext('2d');
+        const massInp = document.getElementById('mass');
+        const radInp = document.getElementById('radius');
+        const velInp = document.getElementById('velocity');
+
+        // Physical Constants (Normalized for the sim engine)
+        const G_REAL = 6.674e-11; 
+        const PIXEL_SCALE = 5000 / 100; // 100 pixels = 5000 km
+        const KM_TO_M = 1000;
+        const FUEL_PRICE_INR = 225.50; 
+
+        let planet = { x: 0, y: 0, mass: 5.97e24, radiusKM: 6371 };
+        let projectile = { x: 0, y: 0, vx: 0, vy: 0, active: false };
+        let animationId;
+
+        // Chart.js Config
+        const chartOptions = {
+            responsive: true, maintainAspectRatio: false,
+            scales: { x: { display: false }, y: { ticks: { color: '#666' }, grid: { color: '#222' } } },
+            plugins: { legend: { display: false } }, animation: false
+        };
+
+        const velChart = new Chart(document.getElementById('velGraph'), {
+            type: 'line',
+            data: { labels: [], datasets: [{ data: [], borderColor: '#4cc9f0', borderWidth: 2, pointRadius: 0 }] },
+            options: { ...chartOptions, plugins: { title: { display: true, text: 'Velocity (km/s)', color: '#aaa' } } }
+        });
+
+        const altChart = new Chart(document.getElementById('altGraph'), {
+            type: 'line',
+            data: { labels: [], datasets: [{ data: [], borderColor: '#4361ee', borderWidth: 2, pointRadius: 0 }] },
+            options: { ...chartOptions, plugins: { title: { display: true, text: 'Altitude (km)', color: '#aaa' } } }
+        });
+
+        function updateSimulationData() {
+            const M = parseFloat(massInp.value);
+            const R = parseFloat(radInp.value);
+            const v0 = parseFloat(velInp.value);
+
+            // Escape Velocity Formula: sqrt(2GM/R)
+            const ve = Math.sqrt((2 * 6.674e-11 * M * 1e24) / (R * 1000)) / 1000;
+            
+            // Fuel Logic (Rocket Equation Proxy)
+            const fuelNeeded = 100 * (Math.exp(v0 / 4) - 1); // 100kg dry mass, 4km/s exhaust vel
+            const totalCost = fuelNeeded * FUEL_PRICE_INR;
+
+            document.getElementById('mVal').innerText = M;
+            document.getElementById('rVal').innerText = R;
+            document.getElementById('vVal').innerText = v0;
+            document.getElementById('evDisplay').innerText = ve.toFixed(2);
+            document.getElementById('fuelDisplay').innerText = Math.round(fuelNeeded).toLocaleString('en-IN');
+            document.getElementById('costDisplay').innerText = "₹" + Math.round(totalCost).toLocaleString('en-IN');
+
+            planet.mass = M * 1e24;
+            planet.radiusKM = R;
+            if(!projectile.active) draw();
+        }
+
+        function draw() {
+            canvas.width = canvas.offsetWidth;
+            canvas.height = canvas.offsetHeight;
+            planet.x = canvas.width / 2;
+            planet.y = canvas.height / 2 + 100; // Offset planet down slightly
+
+            const visualRadius = planet.radiusKM / PIXEL_SCALE;
+
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            
+            // Planet Visual
+            const grad = ctx.createRadialGradient(planet.x, planet.y, 0, planet.x, planet.y, visualRadius);
+            grad.addColorStop(0, '#1e293b');
+            grad.addColorStop(1, '#4361ee');
+            
+            ctx.beginPath();
+            ctx.arc(planet.x, planet.y, visualRadius, 0, Math.PI * 2);
+            ctx.fillStyle = grad;
+            ctx.fill();
+            ctx.strokeStyle = '#4cc9f0';
+            ctx.stroke();
+
+            // Projectile Visual
+            if (projectile.active) {
+                ctx.beginPath();
+                ctx.arc(projectile.x, projectile.y, 4, 0, Math.PI * 2);
+                ctx.fillStyle = '#fff';
+                ctx.fill();
+            } else {
+                ctx.beginPath();
+                ctx.arc(planet.x, planet.y - visualRadius - 5, 4, 0, Math.PI * 2);
+                ctx.fillStyle = '#fff';
+                ctx.fill();
+            }
+        }
+
+        function launch() {
+            if (projectile.active) return;
+            resetCharts();
+            
+            const visualRadius = planet.radiusKM / PIXEL_SCALE;
+            projectile.x = planet.x;
+            projectile.y = planet.y - visualRadius - 5;
+            
+            // Convert km/s to pixels/frame (assuming 60fps)
+            const v0 = parseFloat(velInp.value);
+            projectile.vx = 0;
+            projectile.vy = -(v0 / PIXEL_SCALE) * 10; 
+            
+            projectile.active = true;
+            animate();
+        }
+
+        function animate() {
+            if (!projectile.active) return;
+
+            const dx = planet.x - projectile.x;
+            const dy = planet.y - projectile.y;
+            const distPixels = Math.sqrt(dx*dx + dy*dy);
+            const distKM = distPixels * PIXEL_SCALE;
+
+            // Gravitational Acceleration: a = GM / r^2
+            const accMetric = (6.674e-11 * planet.mass) / (Math.pow(distKM * 1000, 2));
+            const accPixels = (accMetric / 1000 / PIXEL_SCALE) * 100; 
+
+            projectile.vx += (dx / distPixels) * accPixels;
+            projectile.vy += (dy / distPixels) * accPixels;
+            
+            projectile.x += projectile.vx;
+            projectile.y += projectile.vy;
+
+            // Telemetry Update
+            const currentVel = Math.sqrt(projectile.vx**2 + projectile.vy**2) * (PIXEL_SCALE / 10);
+            const altitude = distKM - planet.radiusKM;
+            updateCharts(currentVel, altitude);
+
+            // Bounds Check
+            if (distPixels < (planet.radiusKM / PIXEL_SCALE) || distPixels > 2000) {
+                projectile.active = false;
+                cancelAnimationFrame(animationId);
+            }
+
+            draw();
+            animationId = requestAnimationFrame(animate);
+        }
+
+        function updateCharts(v, a) {
+            velChart.data.labels.push("");
+            velChart.data.datasets[0].data.push(v);
+            altChart.data.labels.push("");
+            altChart.data.datasets[0].data.push(a);
+            if(velChart.data.labels.length > 50) {
+                velChart.data.labels.shift(); velChart.data.datasets[0].data.shift();
+                altChart.data.labels.shift(); altChart.data.datasets[0].data.shift();
+            }
+            velChart.update(); altChart.update();
+        }
+
+        function resetCharts() {
+            velChart.data.labels = []; velChart.data.datasets[0].data = [];
+            altChart.data.labels = []; altChart.data.datasets[0].data = [];
+            velChart.update(); altChart.update();
+        }
+
+        [massInp, radInp, velInp].forEach(el => el.addEventListener('input', updateSimulationData));
+        document.getElementById('launchBtn').addEventListener('click', launch);
+        document.getElementById('resetBtn').addEventListener('click', () => {
+            projectile.active = false;
+            resetCharts();
+            updateSimulationData();
+        });
+
+        window.onload = updateSimulationData;
+    </script>
+</body>
+</html>
